@@ -119,13 +119,22 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 Identical to Module 0.
 
-### Build and run
+### Docker commands
 
 ```bash
+# Build the image and tag it hello-api:v1
 cd 1-hello-api-docker
 docker build -t hello-api:v1 .
+
+# Run the container, mapping host port 8000 to container port 8000
 docker run -p 8000:8000 hello-api:v1
 ```
+
+**What runs inside the container (`CMD`):**
+```
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Starts the Uvicorn ASGI server, binding to all interfaces on port 8000 so the app is reachable from outside the container.
 
 ---
 
@@ -164,13 +173,22 @@ The only change from Module 1 is that `requirements.txt` is copied and installed
 
 Same app and same dependencies as Module 0 and 1.
 
-### Build and run
+### Docker commands
 
 ```bash
+# Build the image and tag it hello-api:cached
 cd 2-layer-caching
 docker build -t hello-api:cached .
+
+# Run the container, mapping host port 8000 to container port 8000
 docker run -p 8000:8000 hello-api:cached
 ```
+
+**What runs inside the container (`CMD`):**
+```
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Same as Module 1. The only difference is the Dockerfile layer order, not the runtime behaviour.
 
 ---
 
@@ -227,6 +245,29 @@ docker run -p 8000:8000 -v api-data:/app/data hello-api:volumes
 ```
 
 `-v api-data:/app/data` tells Docker to mount the named volume `api-data` at `/app/data` inside the container. Docker creates the volume automatically if it doesn't exist. Stop and restart the container — the `/count` value continues from where it left off.
+
+### Docker commands
+
+```bash
+# Build the image and tag it hello-api:volumes
+cd 3-volumes
+docker build -t hello-api:volumes .
+
+# Run WITHOUT a volume — counter resets every time the container stops
+docker run -p 8000:8000 hello-api:volumes
+
+# Run WITH a named volume — counter persists across restarts
+docker run -p 8000:8000 -v api-data:/app/data hello-api:volumes
+
+# Inspect the volume to confirm data is being written
+docker volume inspect api-data
+```
+
+**What runs inside the container (`CMD`):**
+```
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Same server command as previous modules. The volume is mounted at runtime — it has no effect on the `CMD`.
 
 ---
 
@@ -301,13 +342,23 @@ If either assertion fails, the build stops and the runtime image is never create
 
 Same app as Module 3 (includes `/`, `/health`, and `/count`).
 
-### Build and run
+### Docker commands
 
 ```bash
+# Build the image — pytest runs automatically inside the builder stage
+# The build fails here if any test fails; no image is produced
 cd 4-multi-stage-builds
 docker build -t hello-api:multistage .
+
+# Run the container, mapping host port 8000 to container port 8000
 docker run -p 8000:8000 hello-api:multistage
 ```
+
+**What runs inside the container (`CMD`):**
+```
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Only the runtime stage's `CMD` matters here — the builder stage has no `CMD` because it is never run directly. The runtime image ships only `main.py` and the production packages; `pytest`, `httpx`, and `test_main.py` are not present.
 
 ---
 
@@ -412,25 +463,40 @@ Contains `3.12`. Used by `uv` to select the right Python interpreter.
 
 Excludes `.venv`, `__pycache__`, `*.pyc`, `.git`, `.env`, `compose.yaml`, `Dockerfile`, and `.dockerignore` from the build context. Keeps the context small and prevents local environment files from leaking into the image.
 
-### Start the stack
+### Docker commands
 
 ```bash
+# Start the full stack (builds the api image, pulls redis:7-alpine)
 cd 5-docker-compose
 docker compose up --build
-```
 
-The API is available at `http://localhost:8000`. To use a different host port:
+# Start in detached mode (runs in the background)
+docker compose up --build -d
 
-```bash
+# Override the host port (default is 8000)
 API_PORT=9000 docker compose up --build
+
+# View running containers and their status
+docker compose ps
+
+# Tail logs from both services
+docker compose logs -f
+
+# Stop containers but keep the redis-data volume (counter preserved)
+docker compose down
+
+# Stop containers AND delete the volume (counter resets to 0)
+docker compose down -v
 ```
 
-### Stop and clean up
+**What runs inside each container (`CMD`):**
 
-```bash
-docker compose down        # stop containers, keep the redis-data volume
-docker compose down -v     # stop containers and delete the volume (resets counter to 0)
-```
+| Service | CMD |
+|---|---|
+| `api` | `uvicorn main:app --host 0.0.0.0 --port 8000` |
+| `redis` | `redis-server --appendonly yes` (overrides the image default via `command:` in compose.yaml) |
+
+The `api` CMD starts the FastAPI hit-counter. The `redis` command enables append-only persistence so the counter survives Redis restarts.
 
 ---
 
@@ -705,7 +771,18 @@ cp rag-app/.env.example rag-app/.env
 **3. Start the stack (CPU)**
 
 ```bash
+cd 6-telecom-rag
 docker compose up --build
+
+# Start in detached mode
+docker compose up --build -d
+
+# Tail logs from all three services
+docker compose logs -f
+
+# Tail logs from a single service
+docker compose logs -f embeddings
+docker compose logs -f rag-app
 ```
 
 **4. Ingest knowledge sources into ChromaDB**
@@ -736,6 +813,16 @@ The CUDA image is ~2.5 GB vs ~200 MB for CPU, so the first build takes longer.
 docker compose down        # stop containers, keep chroma-data volume
 docker compose down -v     # also delete stored vectors (requires re-ingestion)
 ```
+
+**What runs inside each container (`CMD`):**
+
+| Service | CMD |
+|---|---|
+| `embeddings` | `uvicorn main:app --host 0.0.0.0 --port 8001` |
+| `chroma` | Defined internally by the `chromadb/chroma` image — starts the ChromaDB HTTP server on port 8000 |
+| `rag-app` | `streamlit run src/app.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true` |
+
+The embedding service starts Uvicorn on port 8001. The rag-app starts Streamlit in headless mode (no browser auto-open) on port 8501, bound to all interfaces so it's reachable from the host.
 
 ---
 
